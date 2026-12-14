@@ -70,10 +70,16 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ---
 
-## Security Scope
+## Security Scope & Disclaimer
 
+### Technical Boundaries
 - **What it protects**: Strict per-profile exit IP isolation, single-profile process enforcement, DNS/WebRTC/QUIC leak hardening, fail-closed protection on subscription changes, and duplicate-node warnings.
-- **What it does NOT spoof**: Hardware/browser fingerprints (Canvas, WebGL, GPU, fonts, screen resolution) remain identical across native Chrome profiles on the same machine. For ultra-strict anti-fingerprint platforms (e.g., multi-store Amazon Seller, TikTok Shop, Meta Ads farms), use a dedicated antidetect browser or isolated VMs.
+- **What it does NOT spoof**: Hardware/browser fingerprints (Canvas, WebGL, GPU, fonts, screen resolution) remain identical across native Chrome profiles on the same machine. For ultra-strict anti-fingerprint platforms, use a dedicated antidetect browser or isolated VMs.
+
+### Disclaimer
+- **Not Intended for Commercial Use**: This project is designed solely for **personal study, research, and daily multi-profile network isolation**. It is **not suitable or intended for commercial operations, multi-account farms, or enterprise production security environments**.
+- **No Absolute Security Guarantee**: This software is provided **"AS IS"**, without warranty of any kind. It **does not guarantee absolute security, zero leaks, anti-detection, or protection against account suspension/bans**. Platform risk controls depend on many external factors (proxy IP reputation, hardware fingerprints, billing, and user behavior). You assume all risks and responsibilities arising from its use.
+- **Compliance**: Users must comply with all applicable local laws and regulations as well as the Terms of Service (ToS) of any websites or platforms accessed. Do not use this project for unlawful or abusive purposes.
 
 ## License
 
