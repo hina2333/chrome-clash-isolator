@@ -1,0 +1,18 @@
+# Local runtime configuration & personal data (NEVER commit)
+config/settings.json
+config/managed-profiles.json
+config/profile-notes.json
+
+# Generated per-machine outputs & backups
+output/
+backups/
+*.bak
+*.log
+*.lnk
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

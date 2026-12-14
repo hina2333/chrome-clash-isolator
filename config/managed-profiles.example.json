@@ -1,0 +1,20 @@
+[
+  {
+    "id": "profile1",
+    "dir": "Profile 1",
+    "label": "Main-JP",
+    "group": "🌐 Chrome-Main-JP",
+    "port": 17801,
+    "mode": "global",
+    "color": "#2563eb"
+  },
+  {
+    "id": "profile2",
+    "dir": "Profile 2",
+    "label": "Work-US",
+    "group": "🌐 Chrome-Work-US",
+    "port": 17802,
+    "mode": "rule",
+    "color": "#059669"
+  }
+]

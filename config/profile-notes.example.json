@@ -1,0 +1,10 @@
+{
+  "profile1": {
+    "alias": "Main Account (JP)",
+    "note": "Primary workspace / fixed Japan node"
+  },
+  "profile2": {
+    "alias": "Work Account (US)",
+    "note": "CN direct + foreign locked to US node"
+  }
+}
