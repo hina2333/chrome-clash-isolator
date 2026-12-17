@@ -1,21 +1,35 @@
 // ============================================================================
 // Chrome Clash Isolator - Clash Verge (Mihomo) Global Extend Script Template
-// 兼容任意机场订阅（换机场后自动识别全部新节点，无需修改 Chrome 或启动器）
+// 支持：原生 Chrome 多配置独立端口 + 跨机场多订阅聚合 + 链式 dialer-proxy 自动兼容
 // ============================================================================
 // 使用说明：
-// 1. 下方 BEGIN/END 标记之间的 CHROME_PROFILES 由启动器自动同步维护，
-//    也可手工修改单个配置的 mode：
+// 1. CHROME_PROFILES_AUTO、EXTRA_PROVIDERS_AUTO、EXTRA_HELPER_GROUPS_AUTO 由启动器自动同步维护。
+// 2. 每个配置的 mode 可随时单独切换：
 //    - "global" : 100% 所有网页流量强制走该配置专属节点（无视任何分流规则，最安全）
 //    - "rule"   : 中国大陆直连 + 一切海外流量 100% 锁死该配置专属节点（无视机场杂项分流组）
-// 2. 各策略组默认首位为 REJECT（断网保护 / Fail-Closed）：
+// 3. 各策略组默认首位为 REJECT（断网保护 / Fail-Closed）：
 //    首次启用或换新机场后，在你手动为每个配置挑好独立节点前绝不会默认串 IP 或直连。
-// 3. 如需接入独立购买的独享住宅/静态 SOCKS5/HTTP 节点，可直接写入下方 EXTRA_PROXIES。
+// 4. 跨机场聚合（EXTRA_PROVIDERS）：
+//    - type: "file" -> 复用 Clash Verge 已导入的其他本地订阅（含链式 dialer-proxy 时自动预处理）
+//    - type: "http" -> 挂载外部机场订阅链接并定时后台更新
+// 5. 独享静态 IP（EXTRA_PROXIES）：
+//    独立于机场之外的 SOCKS5/HTTP/VLESS 等节点，会置顶出现在所有 Chrome 策略组中。
 // ============================================================================
 
 // >>> BEGIN CHROME_PROFILES_AUTO
 const CHROME_PROFILES = [
 ];
 // <<< END CHROME_PROFILES_AUTO
+
+// >>> BEGIN EXTRA_PROVIDERS_AUTO
+const EXTRA_PROVIDERS = [
+];
+// <<< END EXTRA_PROVIDERS_AUTO
+
+// >>> BEGIN EXTRA_HELPER_GROUPS_AUTO
+const EXTRA_HELPER_GROUPS = [
+];
+// <<< END EXTRA_HELPER_GROUPS_AUTO
 
 // 可选：独立于机场之外的专属静态节点（支持 socks5 / http / vless / ss 等标准 Mihomo 格式）
 // 示例：
@@ -25,7 +39,8 @@ const CHROME_PROFILES = [
 const EXTRA_PROXIES = [];
 
 // 过滤机场订阅中的非真实节点（剩余流量、到期提醒、官网公告等提示项）
-const INFO_NODE_PATTERN = /剩余|流量|套餐|到期|过期|重置|官网|网址|公告|通知|群组|频道|客服|邀请|返利|订阅|更新|失联|距离|下次|说明|地址|expire|traffic|reset/i;
+const INFO_NODE_PATTERN_STR = "剩余|流量|套餐|到期|过期|重置|官网|网址|公告|通知|群组|频道|客服|邀请|返利|订阅|更新|失联|距离|下次|说明|地址|expire|traffic|reset";
+const INFO_NODE_PATTERN = new RegExp(INFO_NODE_PATTERN_STR, "i");
 
 function main(config, profileName) {
   if (!config || typeof config !== "object") {
@@ -34,6 +49,9 @@ function main(config, profileName) {
 
   config.proxies = Array.isArray(config.proxies) ? config.proxies : [];
   config["proxy-groups"] = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
+  config["proxy-providers"] = (config["proxy-providers"] && typeof config["proxy-providers"] === "object")
+    ? config["proxy-providers"]
+    : {};
 
   // 1. 注入可选的独立静态节点（去重）
   var existingProxyNames = {};
@@ -59,7 +77,67 @@ function main(config, profileName) {
     return config;
   }
 
-  // 2. 收集当前订阅中的全部可用真实节点名
+  // 2. 注入跨机场多订阅聚合 proxy-providers（幂等，自动跳过当前主订阅防重复）
+  var activeProviderIds = {};
+  if (Array.isArray(EXTRA_PROVIDERS)) {
+    for (var epIdx = 0; epIdx < EXTRA_PROVIDERS.length; epIdx++) {
+      var prov = EXTRA_PROVIDERS[epIdx];
+      if (!prov || !prov.id || prov.enabled === false) continue;
+
+      if (prov.type === "file") {
+        if (!prov.file && !prov.resolvedPath) continue;
+        if (profileName && prov.sourceName && profileName === prov.sourceName) continue;
+
+        if (prov.resolvedPath) {
+          config["proxy-providers"][prov.id] = {
+            type: "file",
+            path: prov.resolvedPath,
+            "health-check": {
+              enable: true,
+              url: "https://www.gstatic.com/generate_204",
+              interval: 600
+            },
+            "exclude-filter": "(?i)" + INFO_NODE_PATTERN_STR
+          };
+        } else {
+          config["proxy-providers"][prov.id] = {
+            type: "file",
+            path: "./profiles/" + prov.file,
+            "health-check": {
+              enable: true,
+              url: "https://www.gstatic.com/generate_204",
+              interval: 600
+            },
+            override: {
+              "additional-prefix": prov.prefix || ("[" + prov.id + "] ")
+            },
+            "exclude-filter": "(?i)" + INFO_NODE_PATTERN_STR
+          };
+        }
+        activeProviderIds[prov.id] = true;
+      } else if (prov.type === "http") {
+        if (!prov.url) continue;
+        config["proxy-providers"][prov.id] = {
+          type: "http",
+          url: prov.url,
+          path: "./proxy_providers/" + prov.id + ".yaml",
+          interval: prov.interval || 86400,
+          "health-check": {
+            enable: true,
+            url: "https://www.gstatic.com/generate_204",
+            interval: 600
+          },
+          override: {
+            "additional-prefix": prov.prefix || ("[" + prov.id + "] ")
+          },
+          "exclude-filter": "(?i)" + INFO_NODE_PATTERN_STR
+        };
+        activeProviderIds[prov.id] = true;
+      }
+    }
+  }
+
+  // 3. 收集当前主订阅中的全部可用真实节点名
   var validProxyNames = [];
   for (var k = 0; k < extraNames.length; k++) {
     validProxyNames.push(extraNames[k]);
@@ -72,17 +150,40 @@ function main(config, profileName) {
     validProxyNames.push(proxy.name);
   }
 
-  // 兼容使用 proxy-providers 的机场订阅
+  // 收集全部 proxy-providers（含主订阅自带 providers + 跨机场聚合 providers）
   var providerNames = [];
-  if (config["proxy-providers"] && typeof config["proxy-providers"] === "object") {
-    var keys = Object.keys(config["proxy-providers"]);
-    for (var p = 0; p < keys.length; p++) {
-      providerNames.push(keys[p]);
+  var allProvKeys = Object.keys(config["proxy-providers"]);
+  for (var p = 0; p < allProvKeys.length; p++) {
+    providerNames.push(allProvKeys[p]);
+  }
+
+  // 4. 构建隐藏的链式代理前置辅助策略组（仅挂载对应 provider 实际生效时的辅助组）
+  var managedGroupNames = {};
+  var helperGroups = [];
+  if (Array.isArray(EXTRA_HELPER_GROUPS)) {
+    for (var h = 0; h < EXTRA_HELPER_GROUPS.length; h++) {
+      var hg = EXTRA_HELPER_GROUPS[h];
+      if (!hg || !hg.name || !hg.providerId) continue;
+      if (!activeProviderIds[hg.providerId]) continue;
+      managedGroupNames[hg.name] = true;
+      var hgObj = {
+        name: hg.name,
+        type: hg.type || "select",
+        hidden: true,
+        use: [hg.providerId],
+        filter: hg.filter
+      };
+      if (hgObj.type === "url-test") {
+        hgObj.lazy = false;
+        hgObj.url = hg.url || "https://www.gstatic.com/generate_204";
+        hgObj.interval = hg.interval || 180;
+        hgObj.tolerance = hg.tolerance || 40;
+      }
+      helperGroups.push(hgObj);
     }
   }
 
-  // 3. 构建全部受控 Chrome 专属策略组与本地监听端口
-  var managedGroupNames = {};
+  // 5. 构建全部受控 Chrome 专属策略组与本地监听端口
   var managedListenerNames = {};
   var managedPorts = {};
   var chromeGroups = [];
@@ -135,16 +236,16 @@ function main(config, profileName) {
     chromeListeners.push(listenerObj);
   }
 
-  // 4. 幂等合并 proxy-groups（Chrome 策略组置顶方便管理）
+  // 6. 幂等合并 proxy-groups（Chrome 策略组置顶，隐藏链式前置组追加到末尾）
   var filteredGroups = [];
   for (var g = 0; g < config["proxy-groups"].length; g++) {
     var grp = config["proxy-groups"][g];
     if (grp && grp.name && managedGroupNames[grp.name]) continue;
     filteredGroups.push(grp);
   }
-  config["proxy-groups"] = chromeGroups.concat(filteredGroups);
+  config["proxy-groups"] = chromeGroups.concat(filteredGroups).concat(helperGroups);
 
-  // 5. 幂等合并 listeners
+  // 7. 幂等合并 listeners
   var existingListeners = Array.isArray(config.listeners) ? config.listeners : [];
   var filteredListeners = [];
   for (var l = 0; l < existingListeners.length; l++) {
@@ -155,7 +256,7 @@ function main(config, profileName) {
   }
   config.listeners = filteredListeners.concat(chromeListeners);
 
-  // 6. 如存在 rule 模式配置，幂等合并 sub-rules
+  // 8. 如存在 rule 模式配置，幂等合并 sub-rules
   if (needSubRules) {
     config["sub-rules"] = (config["sub-rules"] && typeof config["sub-rules"] === "object")
       ? config["sub-rules"]

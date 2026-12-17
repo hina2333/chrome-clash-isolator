@@ -1,0 +1,24 @@
+[
+  {
+    "id": "sub_example_airport_b",
+    "type": "file",
+    "sourceUid": "ExampleUid123",
+    "sourceName": "Airport-B",
+    "file": "ExampleUid123.yaml",
+    "url": "",
+    "prefix": "【Airport-B】 ",
+    "interval": 86400,
+    "enabled": true
+  },
+  {
+    "id": "http_example_airport_c",
+    "type": "http",
+    "sourceUid": "",
+    "sourceName": "Airport-C",
+    "file": "",
+    "url": "https://example.com/api/v1/client/subscribe?token=REPLACE_ME",
+    "prefix": "【Airport-C】 ",
+    "interval": 86400,
+    "enabled": true
+  }
+]

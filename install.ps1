@@ -118,13 +118,18 @@ Write-Host ""
 Write-Host "[3/5] 初始化 Clash Verge 全局扩展脚本 (Script.js) ..." -ForegroundColor Yellow
 if ($clashDir -and (Test-Path (Join-Path $clashDir "profiles"))) {
     $liveScript = Join-Path $clashDir "profiles\Script.js"
-    $markerRegex = '(?s)// >>> BEGIN CHROME_PROFILES_AUTO.*?// <<< END CHROME_PROFILES_AUTO'
-    $alreadyReady = $false
+    $markerProfiles = '(?s)// >>> BEGIN CHROME_PROFILES_AUTO.*?// <<< END CHROME_PROFILES_AUTO'
+    $markerProviders = '(?s)// >>> BEGIN EXTRA_PROVIDERS_AUTO.*?// <<< END EXTRA_PROVIDERS_AUTO'
+    $markerHelpers = '(?s)// >>> BEGIN EXTRA_HELPER_GROUPS_AUTO.*?// <<< END EXTRA_HELPER_GROUPS_AUTO'
+    $extraProxiesRegex = '(?ms)^const EXTRA_PROXIES\s*=\s*\[.*?\];'
+
+    $alreadyV11 = $false
+    $existing = ""
     if (Test-Path $liveScript) {
         $existing = [System.IO.File]::ReadAllText($liveScript, [System.Text.Encoding]::UTF8)
-        if ([regex]::IsMatch($existing, $markerRegex)) {
-            $alreadyReady = $true
-            Write-Host "  检测到现有 Script.js 已包含同步标记，保持原样不覆盖。" -ForegroundColor Green
+        if ([regex]::IsMatch($existing, $markerProfiles) -and [regex]::IsMatch($existing, $markerProviders) -and [regex]::IsMatch($existing, $markerHelpers)) {
+            $alreadyV11 = $true
+            Write-Host "  检测到现有 Script.js 已包含 v1.1 全部同步标记，保持原样不覆盖。" -ForegroundColor Green
         } else {
             $ts = Get-Date -Format "yyyyMMdd_HHmmss"
             $bak = Join-Path $backupDir "Script.js.$ts.bak"
@@ -132,10 +137,21 @@ if ($clashDir -and (Test-Path (Join-Path $clashDir "profiles"))) {
             Write-Host "  已备份原有 Script.js 到：$bak" -ForegroundColor Cyan
         }
     }
-    if (-not $alreadyReady) {
+    if (-not $alreadyV11) {
         $tpl = [System.IO.File]::ReadAllText($templateScript, [System.Text.Encoding]::UTF8)
+        # 若从 v1.0.0 升级，自动保留已有的 CHROME_PROFILES_AUTO 与 EXTRA_PROXIES 内容
+        if ($existing) {
+            $mProf = [regex]::Match($existing, $markerProfiles)
+            if ($mProf.Success) {
+                $tpl = [regex]::Replace($tpl, $markerProfiles, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $mProf.Value }, 1)
+            }
+            $mExtra = [regex]::Match($existing, $extraProxiesRegex)
+            if ($mExtra.Success) {
+                $tpl = [regex]::Replace($tpl, $extraProxiesRegex, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $mExtra.Value }, 1)
+            }
+        }
         [System.IO.File]::WriteAllText($liveScript, $tpl, $utf8NoBom)
-        Write-Host "  已部署全局脚本模板到：$liveScript" -ForegroundColor Green
+        Write-Host "  已部署/升级全局脚本模板到：$liveScript" -ForegroundColor Green
     }
 } else {
     Write-Host "  跳过：未找到 Clash Verge profiles 目录，请先启动一次 Clash Verge Rev 后再运行本脚本。" -ForegroundColor DarkYellow

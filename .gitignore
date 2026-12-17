@@ -1,6 +1,7 @@
 # Local runtime configuration & personal data (NEVER commit)
 config/settings.json
 config/managed-profiles.json
+config/extra-providers.json
 config/profile-notes.json
 
 # Generated per-machine outputs & backups

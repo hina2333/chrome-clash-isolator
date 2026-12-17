@@ -26,7 +26,10 @@
 
 - **原生零依赖 WPF 图形界面**：无需 Python / Node / Electron，Windows 10/11 开箱即用，无黑框静默启动。
 - **严格单开互斥保护**：每 2 秒自动监测 `chrome.exe`；只要有任何 Chrome 进程运行（包括从外部裸开），立即锁定全部启动入口并提供「安全关闭当前 Chrome」直到进程彻底归零。
-- **Clash Verge 图形化管理节点 + 换机场零折腾**：通过全局扩展脚本自动为每个配置注入置顶策略组（`🌐 Chrome-*`）与独立本地端口（默认 `17801` 起），换任何新机场订阅后自动识别全部新节点，Chrome 与启动器无需任何修改。
+- **Clash Verge 图形化管理节点 + 跨机场多订阅聚合**：
+  - 自动为每个配置注入置顶策略组（`🌐 Chrome-*`）与独立本地端口（默认 `17801` 起），换任何新机场订阅后自动识别全部新节点，Chrome 与启动器零修改；
+  - 内置 **「多机场聚合」** 面板：支持一键复用 Clash Verge 里已导入的其他本地订阅（免填链接）或添加外部订阅 URL，自动添加 `【机场名】 ` 前缀防重名并过滤无效信息节点，实现**不同 Chrome 配置同时选用不同机场的节点**；
+  - **链式代理（`dialer-proxy`）自动兼容**：当聚合的副机场包含链式落地/家宽节点（无论前置是单个中转节点还是 `url-test` 测速组）时，自动生成预处理副本与 `hidden: true` 隐藏前置组，无需手动改 YAML，Clash Verge 界面零多余分组。
 - **单配置灵活切换「全局」与「分流」**：
   - **100% 全局锁单节点（默认，最安全）**：该配置下所有流量无视机场规则，100% 走选定节点；
   - **国内直连 + 海外锁单节点**：中国大陆域名/IP 直连宽带，其余一切海外流量 100% 锁死在该配置的单一专属节点（同样屏蔽机场杂项分流组）。
@@ -110,7 +113,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 日常进阶用法
 
-### 更换机场订阅
+### 跨机场多订阅混选（不同配置用不同机场）
+点击启动器右上角 **「多机场聚合」**：
+1. **复用 Clash Verge 已有订阅（推荐）**：直接勾选 Clash Verge 中已导入的其他订阅点击「加入聚合」，免填订阅链接，自动加 `【机场名】 ` 前缀防重名；
+2. **添加外部订阅链接**：填入简称与 `https://...` 订阅 URL，Mihomo 后台每 24 小时自动定时拉取更新；
+3. 点击 **「应用并重载 Clash Verge」** 后，所有 `🌐 Chrome-*` 策略组即可同时挑选来自主机场、各副机场及独享静态 IP 的节点（含链式 `dialer-proxy` 落地家宽节点）。
+
+> 如在 Clash Verge 中手动更新了包含 `dialer-proxy` 链式节点的本地副订阅，更新后顺手在启动器点一次「多机场聚合 → 应用并重载 Clash Verge」即可同步刷新预处理链式文件。
+
+### 更换主机场订阅
 只需在 Clash Verge 中导入并切换到新机场订阅：
 1. 全局扩展脚本会自动读取新机场的全部有效节点并重建所有 `🌐 Chrome-*` 策略组（默认回落到 `REJECT` 防止串 IP）；
 2. 到 Clash Verge 代理页面给各配置重新选好新节点即可；
@@ -134,6 +145,15 @@ const EXTRA_PROXIES = [
 ```
 
 重载 Clash Verge 后，该独享节点会自动置顶出现在所有 `🌐 Chrome-*` 策略组中供点选。
+
+### 从旧版本升级（如 v1.0.0 -> v1.1.0）
+
+```powershell
+git pull
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+升级过程会自动备份原有 `Script.js`，并保留你已有的 `config/managed-profiles.json`、`config/profile-notes.json`、`config/settings.json` 与 `EXTRA_PROXIES`。
 
 ### 安全卸载与回滚
 
@@ -165,9 +185,10 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 chrome-clash-isolator/
 ├── README.md                         # 中文文档
 ├── README.en.md                      # English documentation
+├── CHANGELOG.md                      # 版本迭代变更记录
 ├── LICENSE                           # MIT 协议
 ├── .gitignore                        # 隔离所有本地配置、备注、备份与生成文件
-├── install.ps1                       # 一键环境检测与初始化脚本
+├── install.ps1                       # 一键环境检测、初始化与平滑升级脚本
 ├── uninstall.ps1                     # 一键安全卸载与回滚脚本
 ├── src/
 │   ├── ChromeNodeLauncher.ps1        # WPF 统一单开启动器主程序
@@ -177,10 +198,15 @@ chrome-clash-isolator/
 ├── config/
 │   ├── settings.example.json         # 本机路径配置示例
 │   ├── managed-profiles.example.json # 受控配置清单示例
+│   ├── extra-providers.example.json  # 多机场跨订阅聚合示例
 │   └── profile-notes.example.json    # 别名与备注示例
 └── docs/
     └── ZEROOMEGA_GUIDE.md            # ZeroOmega 防手滑兜底配置指南
 ```
+
+## 更新日志
+
+查看完整版本变更记录：[CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 

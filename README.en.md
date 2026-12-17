@@ -26,7 +26,10 @@ Managing multiple native **Google Chrome profiles** on a single Windows PC with 
 
 - **Zero-dependency Windows WPF GUI**: Pure Windows PowerShell 5.1+ / .NET WPF with silent VBS launcher — no Node, Python, or Electron needed.
 - **Strict Single-Open Lock**: Continuously monitors `chrome.exe`; locks all launch buttons while any Chrome instance is active and provides a graceful "Close Active Chrome Safely" action until process count reaches `0`.
-- **Visual Node Management in Clash Verge**: Dynamically injects pinned `🌐 Chrome-*` select groups and local `mixed` listeners via Clash Verge's Global Extend Script. Switching subscriptions requires **zero changes** to Chrome, ZeroOmega, or the launcher.
+- **Visual Node Management & Cross-Subscription Aggregation**:
+  - Dynamically injects pinned `🌐 Chrome-*` select groups and local `mixed` listeners via Clash Verge's Global Extend Script. Switching subscriptions requires **zero changes** to Chrome, ZeroOmega, or the launcher.
+  - Built-in **Multi-Subscription Aggregation** dialog: aggregate multiple subscriptions simultaneously (either reuse Clash Verge's local subscriptions without copying URLs, or add external HTTP subscription URLs), with automatic `【Prefix】 ` naming and info-node filtering so different Chrome profiles can use nodes from completely different providers at the same time.
+  - **Automatic `dialer-proxy` Chain Resolution**: if an aggregated local subscription uses proxy chaining (`dialer-proxy` referencing either a single transit node or a `url-test` group), the launcher automatically preprocesses a derived provider copy and registers `hidden: true` helper groups so chained residential/landing nodes work out of the box without cluttering Clash Verge's UI.
 - **Per-Profile Traffic Mode Toggle**:
   - **Global Lock (`global`, default)**: 100% of traffic exits strictly via the assigned node.
   - **Split Lock (`rule`)**: Mainland China domains/IPs go `DIRECT`; all other traffic is locked strictly to that profile's single assigned node via Mihomo `sub-rules`.
@@ -61,6 +64,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 2. Launch **`Chrome Clash Isolator`** from your Desktop and click **「扫描/纳管配置」** to enroll existing Chrome profiles or pre-create fresh ones.
 3. Open **Clash Verge -> Proxies** and assign a distinct node to each pinned `🌐 Chrome-*` group (default is `REJECT` fail-closed).
 4. Optionally import each generated `.bak` file in `output/zeroomega-configs/` into ZeroOmega (see [docs/ZEROOMEGA_GUIDE.md](./docs/ZEROOMEGA_GUIDE.md)).
+
+To upgrade from an earlier release (e.g., `v1.0.0` -> `v1.1.0`), run `git pull` followed by `install.ps1` (your existing profiles, notes, and `EXTRA_PROXIES` are preserved automatically). See [CHANGELOG.md](./CHANGELOG.md) for release history.
 
 To cleanly revert everything (without touching any Chrome profile data):
 

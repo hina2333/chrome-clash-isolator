@@ -35,6 +35,7 @@ $script:ScriptTemplatePath = Join-Path $script:RepoRoot "clash-verge\Script.temp
 
 $script:SettingsJsonPath = Join-Path $script:ConfigDir "settings.json"
 $script:ManagedProfilesJsonPath = Join-Path $script:ConfigDir "managed-profiles.json"
+$script:ExtraProvidersJsonPath = Join-Path $script:ConfigDir "extra-providers.json"
 $script:NotesJsonPath = Join-Path $script:ConfigDir "profile-notes.json"
 $script:ZeroOmegaDir = Join-Path $script:OutputDir "zeroomega-configs"
 $script:ZeroOmegaExtId = "pfnededegaaopdmhkdmcofjmoldfiped"
@@ -262,7 +263,171 @@ function Save-ProfileNotes {
     }
 }
 
+function Load-ExtraProviders {
+    $list = New-Object System.Collections.ArrayList
+    if (-not (Test-Path $script:ExtraProvidersJsonPath)) { return ,$list }
+    try {
+        $raw = [System.IO.File]::ReadAllText($script:ExtraProvidersJsonPath, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return ,$list }
+        $parsed = $raw | ConvertFrom-Json
+        foreach ($item in @($parsed)) {
+            if ($null -eq $item -or [string]::IsNullOrWhiteSpace($item.id)) { continue }
+            $entry = [ordered]@{
+                id         = [string]$item.id
+                type       = if ($item.type -eq "http") { "http" } else { "file" }
+                sourceUid  = if ($item.sourceUid) { [string]$item.sourceUid } else { "" }
+                sourceName = if ($item.sourceName) { [string]$item.sourceName } else { "" }
+                file       = if ($item.file) { [string]$item.file } else { "" }
+                url        = if ($item.url) { [string]$item.url } else { "" }
+                prefix     = if ($item.prefix) { [string]$item.prefix } else { "[$($item.id)] " }
+                interval   = if ($item.interval -and [int]$item.interval -ge 300) { [int]$item.interval } else { 86400 }
+                enabled    = if ($null -ne $item.enabled) { [bool]$item.enabled } else { $true }
+            }
+            [void]$list.Add($entry)
+        }
+    } catch {}
+    return ,$list
+}
+
+function Save-ExtraProviders {
+    param([object]$ProvidersList)
+    $parent = Split-Path -Parent $script:ExtraProvidersJsonPath
+    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+
+    $arr = @()
+    foreach ($p in @($ProvidersList)) {
+        $arr += [ordered]@{
+            id         = [string]$p.id
+            type       = if ($p.type -eq "http") { "http" } else { "file" }
+            sourceUid  = if ($p.sourceUid) { [string]$p.sourceUid } else { "" }
+            sourceName = if ($p.sourceName) { [string]$p.sourceName } else { "" }
+            file       = if ($p.file) { [string]$p.file } else { "" }
+            url        = if ($p.url) { [string]$p.url } else { "" }
+            prefix     = if ($p.prefix) { [string]$p.prefix } else { "[$($p.id)] " }
+            interval   = if ($p.interval -and [int]$p.interval -ge 300) { [int]$p.interval } else { 86400 }
+            enabled    = if ($null -ne $p.enabled) { [bool]$p.enabled } else { $true }
+        }
+    }
+    if ($arr.Count -eq 0) {
+        $json = "[]"
+    } elseif ($arr.Count -eq 1) {
+        $json = "[`r`n" + ($arr[0] | ConvertTo-Json -Depth 4) + "`r`n]"
+    } else {
+        $json = $arr | ConvertTo-Json -Depth 4
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($script:ExtraProvidersJsonPath, $json, $utf8NoBom)
+}
+
+function Unquote-YamlScalar {
+    param([string]$Val)
+    if ($null -eq $Val) { return "" }
+    $s = $Val.Trim()
+    if ($s.Length -ge 2 -and $s.StartsWith('"') -and $s.EndsWith('"')) {
+        $inner = $s.Substring(1, $s.Length - 2)
+        return $inner.Replace('\"', '"').Replace('\\', '\')
+    }
+    if ($s.Length -ge 2 -and $s.StartsWith("'") -and $s.EndsWith("'")) {
+        $inner = $s.Substring(1, $s.Length - 2)
+        return $inner.Replace("''", "'")
+    }
+    if ($s -match '^(.*?)\s+#.*$') {
+        $s = $Matches[1].Trim()
+    }
+    return $s
+}
+
+function Read-ProxyNamesFromYamlFile {
+    param([string]$YamlPath)
+    $names = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrWhiteSpace($YamlPath) -or (-not (Test-Path $YamlPath))) { return ,$names }
+    try {
+        $lines = Get-Content -Path $YamlPath -Encoding UTF8 -ErrorAction SilentlyContinue
+        $inProxies = $false
+        $itemPropIndent = -1
+
+        foreach ($line in $lines) {
+            if ($line -match '^proxies\s*:') { $inProxies = $true; $itemPropIndent = -1; continue }
+            if (-not $inProxies) { continue }
+            if ($line -match '^[a-zA-Z0-9_-]+\s*:') { break }
+            if ($line -match '^\s*(#|$)') { continue }
+
+            if ($line -match '^\s*-\s*\{') {
+                if ($line -match '(?:\{|,)\s*name\s*:\s*"((?:\\.|[^"\\])+)"') {
+                    [void]$names.Add($Matches[1].Replace('\"', '"').Replace('\\', '\'))
+                } elseif ($line -match "(?:\{|,)\s*name\s*:\s*'((?:''|[^'])+)'") {
+                    [void]$names.Add($Matches[1].Replace("''", "'"))
+                } elseif ($line -match '(?:\{|,)\s*name\s*:\s*([^,}]+)') {
+                    [void]$names.Add($Matches[1].Trim())
+                }
+                $itemPropIndent = -1
+                continue
+            }
+
+            if ($line -match '^(\s*-\s+)([a-zA-Z0-9_-]+)\s*:\s*(.*)$') {
+                $itemPropIndent = $Matches[1].Length
+                if ($Matches[2] -eq 'name') {
+                    $v = Unquote-YamlScalar $Matches[3]
+                    if (-not [string]::IsNullOrWhiteSpace($v)) { [void]$names.Add($v) }
+                }
+                continue
+            }
+
+            if ($itemPropIndent -gt 0 -and $line -match '^(\s+)name\s*:\s*(.+)$') {
+                if ($Matches[1].Length -eq $itemPropIndent) {
+                    $v = Unquote-YamlScalar $Matches[2]
+                    if (-not [string]::IsNullOrWhiteSpace($v)) { [void]$names.Add($v) }
+                }
+            }
+        }
+    } catch {}
+    return ,$names
+}
+
+function Scan-ClashVergeSubscriptions {
+    $subs = New-Object System.Collections.ArrayList
+    if (-not (Test-Path $script:ProfilesYamlPath)) { return ,$subs }
+    try {
+        $pyLines = Get-Content -Path $script:ProfilesYamlPath -Encoding UTF8 -ErrorAction SilentlyContinue
+        $curUid = $null
+        $curItem = $null
+        $rawItems = New-Object System.Collections.ArrayList
+        foreach ($l in $pyLines) {
+            if ($l -match '^current:\s*(.+)$') { $curUid = $Matches[1].Trim().Trim("'").Trim('"'); continue }
+            if ($l -match '^-\s*uid:\s*(.+)$') {
+                if ($curItem) { [void]$rawItems.Add($curItem) }
+                $curItem = @{ uid = $Matches[1].Trim().Trim("'").Trim('"'); type = ''; name = ''; file = '' }
+                continue
+            }
+            if (-not $curItem) { continue }
+            if ($l -match '^\s{2}type:\s*(.+)$') { $curItem.type = $Matches[1].Trim().Trim("'").Trim('"') }
+            elseif ($l -match '^\s{2}name:\s*(.+)$') { $curItem.name = $Matches[1].Trim().Trim("'").Trim('"') }
+            elseif ($l -match '^\s{2}file:\s*(.+)$') { $curItem.file = $Matches[1].Trim().Trim("'").Trim('"') }
+        }
+        if ($curItem) { [void]$rawItems.Add($curItem) }
+
+        foreach ($s in $rawItems) {
+            if ($s.type -notin @('remote', 'local')) { continue }
+            if ([string]::IsNullOrWhiteSpace($s.file)) { continue }
+            $fp = Join-Path (Join-Path $script:ClashVergeDir "profiles") $s.file
+            $exists = Test-Path $fp
+            $pCount = if ($exists) { (Read-ProxyNamesFromYamlFile -YamlPath $fp).Count } else { 0 }
+            [void]$subs.Add([ordered]@{
+                uid        = $s.uid
+                type       = $s.type
+                name       = if ($s.name) { $s.name } else { $s.file }
+                file       = $s.file
+                isActive   = ($s.uid -eq $curUid)
+                exists     = $exists
+                proxyCount = $pCount
+            })
+        }
+    } catch {}
+    return ,$subs
+}
+
 $script:ManagedProfiles = Load-ManagedProfiles
+$script:ExtraProviders = Load-ExtraProviders
 $script:ProfileNotes = Load-ProfileNotes
 
 function Get-ProfileDisplayName {
@@ -293,8 +458,225 @@ function Escape-JsString {
     return $Text.Replace('\', '\\').Replace('"', '\"').Replace("`r", "").Replace("`n", " ")
 }
 
+function Escape-GoRegex {
+    param([string]$Text)
+    if ($null -eq $Text) { return "" }
+    return ([regex]::Escape($Text)).Replace('\ ', ' ').Replace('\#', '#')
+}
+
+function Parse-YamlProxyGroupsFromFile {
+    param([string]$YamlPath)
+    $groups = @{}
+    if (-not (Test-Path $YamlPath)) { return $groups }
+    $lines = Get-Content -Path $YamlPath -Encoding UTF8 -ErrorAction SilentlyContinue
+    $inPG = $false
+    $cur = $null
+    $inMembers = $false
+    $itemIndent = -1
+
+    foreach ($l in $lines) {
+        if ($l -match '^proxy-groups\s*:') { $inPG = $true; continue }
+        if (-not $inPG) { continue }
+        if ($l -match '^[a-zA-Z0-9_-]+\s*:') { break }
+        if ($l -match '^\s*(#|$)') { continue }
+
+        if ($l -match '^(\s*-\s+)([a-zA-Z0-9_-]+)\s*:\s*(.*)$') {
+            if ($cur -and $cur.name) { $groups[$cur.name] = $cur }
+            $itemIndent = $Matches[1].Length
+            $cur = @{ name = ""; type = "select"; proxies = (New-Object System.Collections.ArrayList); url = "https://www.gstatic.com/generate_204"; interval = 180; tolerance = 40 }
+            $inMembers = $false
+            $k = $Matches[2]; $v = Unquote-YamlScalar $Matches[3]
+            if ($k -eq "name") { $cur.name = $v }
+            elseif ($k -eq "type") { $cur.type = $v }
+            continue
+        }
+        if ($null -eq $cur) { continue }
+
+        if ($l -match '^(\s+)([a-zA-Z0-9_-]+)\s*:\s*(.*)$' -and $Matches[1].Length -eq $itemIndent) {
+            $k = $Matches[2]; $v = Unquote-YamlScalar $Matches[3]
+            $inMembers = ($k -eq "proxies")
+            if ($k -eq "name") { $cur.name = $v }
+            elseif ($k -eq "type") { $cur.type = $v }
+            elseif ($k -eq "url" -and $v) { $cur.url = $v }
+            elseif ($k -eq "interval" -and $v -match '^\d+$') { $cur.interval = [int]$v }
+            elseif ($k -eq "tolerance" -and $v -match '^\d+$') { $cur.tolerance = [int]$v }
+            continue
+        }
+        if ($inMembers -and $l -match '^\s+-\s+(.+)$') {
+            $mv = Unquote-YamlScalar $Matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($mv)) { [void]$cur.proxies.Add($mv) }
+        }
+    }
+    if ($cur -and $cur.name) { $groups[$cur.name] = $cur }
+    return $groups
+}
+
+function Build-ResolvedChainProvider {
+    param([hashtable]$Provider)
+    $result = @{ ResolvedPath = ""; HelperGroups = @() }
+    if ($Provider.type -ne "file" -or [string]::IsNullOrWhiteSpace($Provider.file)) { return $result }
+
+    $srcPath = Join-Path (Join-Path $script:ClashVergeDir "profiles") $Provider.file
+    if (-not (Test-Path $srcPath)) { return $result }
+
+    $lines = Get-Content -Path $srcPath -Encoding UTF8 -ErrorAction SilentlyContinue
+    $inProxies = $false
+    $hasDialer = $false
+    $dialerTargets = New-Object System.Collections.ArrayList
+    $dialerSeen = @{}
+    $itemIndent = -1
+
+    foreach ($l in $lines) {
+        if ($l -match '^proxies\s*:') { $inProxies = $true; $itemIndent = -1; continue }
+        if (-not $inProxies) { continue }
+        if ($l -match '^[a-zA-Z0-9_-]+\s*:') { break }
+
+        if ($l -match '^(\s*-\s+)([a-zA-Z0-9_-]+)\s*:\s*(.*)$') {
+            $itemIndent = $Matches[1].Length
+            if ($Matches[2] -eq 'dialer-proxy') {
+                $t = Unquote-YamlScalar $Matches[3]
+                if ($t) {
+                    $hasDialer = $true
+                    if (-not $dialerSeen.ContainsKey($t)) { $dialerSeen[$t] = $true; [void]$dialerTargets.Add($t) }
+                }
+            }
+        } elseif ($itemIndent -gt 0 -and $l -match '^(\s+)dialer-proxy\s*:\s*(.+)$' -and $Matches[1].Length -eq $itemIndent) {
+            $t = Unquote-YamlScalar $Matches[2]
+            if ($t) {
+                $hasDialer = $true
+                if (-not $dialerSeen.ContainsKey($t)) { $dialerSeen[$t] = $true; [void]$dialerTargets.Add($t) }
+            }
+        } elseif ($l -match '^\s*-\s*\{.*dialer-proxy\s*:\s*(?:"((?:\\.|[^"\\])+)"|''((?:''''|[^''])+)''|([^,}]+))') {
+            $t = if ($Matches[1]) { $Matches[1] } elseif ($Matches[2]) { $Matches[2] } else { $Matches[3].Trim() }
+            if ($t) {
+                $hasDialer = $true
+                if (-not $dialerSeen.ContainsKey($t)) { $dialerSeen[$t] = $true; [void]$dialerTargets.Add($t) }
+            }
+        }
+    }
+
+    if (-not $hasDialer) { return $result }
+
+    $prefix = if ($Provider.prefix) { [string]$Provider.prefix } else { "[$($Provider.id)] " }
+    $fileGroups = Parse-YamlProxyGroupsFromFile -YamlPath $srcPath
+
+    $targetToHelper = @{}
+    $helperGroups = New-Object System.Collections.ArrayList
+    $idx = 0
+    foreach ($t in $dialerTargets) {
+        $idx++
+        $hgName = "__dialer_$($Provider.id)_$idx"
+        $targetToHelper[$t] = $hgName
+
+        if ($fileGroups.ContainsKey($t) -and $fileGroups[$t].proxies.Count -gt 0) {
+            $fg = $fileGroups[$t]
+            $escapedMembers = @()
+            foreach ($m in $fg.proxies) {
+                $escapedMembers += (Escape-GoRegex ($prefix + $m))
+            }
+            $filterRegex = "^(" + ($escapedMembers -join "|") + ")$"
+            $hgType = if ($fg.type -in @("url-test", "fallback", "load-balance")) { "url-test" } else { "select" }
+            [void]$helperGroups.Add([ordered]@{
+                name       = $hgName
+                providerId = $Provider.id
+                type       = $hgType
+                filter     = $filterRegex
+                url        = $fg.url
+                interval   = $fg.interval
+                tolerance  = $fg.tolerance
+            })
+        } else {
+            $filterRegex = "^" + (Escape-GoRegex ($prefix + $t)) + "$"
+            [void]$helperGroups.Add([ordered]@{
+                name       = $hgName
+                providerId = $Provider.id
+                type       = "select"
+                filter     = $filterRegex
+                url        = ""
+                interval   = 180
+                tolerance  = 40
+            })
+        }
+    }
+
+    $outLines = New-Object System.Collections.ArrayList
+    [void]$outLines.Add("proxies:")
+    $inProxies = $false
+    $itemIndent = -1
+    foreach ($l in $lines) {
+        if ($l -match '^proxies\s*:') { $inProxies = $true; $itemIndent = -1; continue }
+        if (-not $inProxies) { continue }
+        if ($l -match '^[a-zA-Z0-9_-]+\s*:') { break }
+
+        if ($l -match '^\s*-\s*\{') {
+            $rewritten = $l
+            if ($rewritten -match '((?:\{|,)\s*name\s*:\s*)(?:"((?:\\.|[^"\\])+)"|''((?:''''|[^''])+)''|([^,}]+))') {
+                $origN = if ($Matches[2]) { $Matches[2] } elseif ($Matches[3]) { $Matches[3] } else { $Matches[4].Trim() }
+                $escN = Escape-JsString ($prefix + $origN)
+                $rewritten = [regex]::Replace($rewritten, '((?:\{|,)\s*name\s*:\s*)(?:"(?:\\.|[^"\\])+"|''(?:''''|[^''])+''|[^,}]+)', ('$1"' + $escN + '"'), 1)
+            }
+            if ($rewritten -match '((?:\{|,)\s*dialer-proxy\s*:\s*)(?:"((?:\\.|[^"\\])+)"|''((?:''''|[^''])+)''|([^,}]+))') {
+                $origD = if ($Matches[2]) { $Matches[2] } elseif ($Matches[3]) { $Matches[3] } else { $Matches[4].Trim() }
+                if ($targetToHelper.ContainsKey($origD)) {
+                    $escD = Escape-JsString $targetToHelper[$origD]
+                    $rewritten = [regex]::Replace($rewritten, '((?:\{|,)\s*dialer-proxy\s*:\s*)(?:"(?:\\.|[^"\\])+"|''(?:''''|[^''])+''|[^,}]+)', ('$1"' + $escD + '"'), 1)
+                }
+            }
+            [void]$outLines.Add($rewritten)
+            $itemIndent = -1
+            continue
+        }
+
+        if ($l -match '^(\s*-\s+)([a-zA-Z0-9_-]+)\s*:\s*(.*)$') {
+            $itemIndent = $Matches[1].Length
+            $k = $Matches[2]
+            if ($k -eq 'name') {
+                $v = Unquote-YamlScalar $Matches[3]
+                $esc = Escape-JsString ($prefix + $v)
+                [void]$outLines.Add("$($Matches[1])name: `"$esc`"")
+                continue
+            } elseif ($k -eq 'dialer-proxy') {
+                $v = Unquote-YamlScalar $Matches[3]
+                if ($targetToHelper.ContainsKey($v)) {
+                    $esc = Escape-JsString $targetToHelper[$v]
+                    [void]$outLines.Add("$($Matches[1])dialer-proxy: `"$esc`"")
+                    continue
+                }
+            }
+        } elseif ($itemIndent -gt 0 -and $l -match '^(\s+)(name|dialer-proxy)\s*:\s*(.+)$' -and $Matches[1].Length -eq $itemIndent) {
+            $k = $Matches[2]
+            $v = Unquote-YamlScalar $Matches[3]
+            if ($k -eq 'name') {
+                $esc = Escape-JsString ($prefix + $v)
+                [void]$outLines.Add("$($Matches[1])name: `"$esc`"")
+                continue
+            } elseif ($k -eq 'dialer-proxy' -and $targetToHelper.ContainsKey($v)) {
+                $esc = Escape-JsString $targetToHelper[$v]
+                [void]$outLines.Add("$($Matches[1])dialer-proxy: `"$esc`"")
+                continue
+            }
+        }
+        [void]$outLines.Add($l)
+    }
+
+    $provDir = Join-Path $script:ClashVergeDir "proxy_providers"
+    if (-not (Test-Path $provDir)) { New-Item -ItemType Directory -Force -Path $provDir | Out-Null }
+    $outFileName = "$($Provider.id)_chain.yaml"
+    $outFilePath = Join-Path $provDir $outFileName
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($outFilePath, ($outLines -join "`r`n"), $utf8NoBom)
+
+    return @{
+        ResolvedPath = "./proxy_providers/$outFileName"
+        HelperGroups = @($helperGroups)
+    }
+}
+
 function Ensure-ClashScriptInitialized {
-    $markerRegex = '(?s)// >>> BEGIN CHROME_PROFILES_AUTO.*?// <<< END CHROME_PROFILES_AUTO'
+    $markerProfiles = '(?s)// >>> BEGIN CHROME_PROFILES_AUTO.*?// <<< END CHROME_PROFILES_AUTO'
+    $markerProviders = '(?s)// >>> BEGIN EXTRA_PROVIDERS_AUTO.*?// <<< END EXTRA_PROVIDERS_AUTO'
+    $markerHelpers = '(?s)// >>> BEGIN EXTRA_HELPER_GROUPS_AUTO.*?// <<< END EXTRA_HELPER_GROUPS_AUTO'
+    $extraProxiesRegex = '(?ms)^const EXTRA_PROXIES\s*=\s*\[.*?\];'
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     $parent = Split-Path -Parent $script:ClashScriptPath
@@ -302,11 +684,13 @@ function Ensure-ClashScriptInitialized {
         throw "未找到 Clash Verge 配置目录：$parent。请先确认 Clash Verge Rev 已安装并至少运行过一次，或在 config/settings.json 中指定 clashVergeDir。"
     }
 
+    $existing = ""
     if (Test-Path $script:ClashScriptPath) {
         $existing = [System.IO.File]::ReadAllText($script:ClashScriptPath, [System.Text.Encoding]::UTF8)
-        if ([regex]::IsMatch($existing, $markerRegex)) { return }
+        if ([regex]::IsMatch($existing, $markerProfiles) -and [regex]::IsMatch($existing, $markerProviders) -and [regex]::IsMatch($existing, $markerHelpers)) {
+            return
+        }
 
-        # 备份用户原有的 Script.js 后再部署模板
         if (-not (Test-Path $script:BackupDir)) { New-Item -ItemType Directory -Force -Path $script:BackupDir | Out-Null }
         $ts = Get-Date -Format "yyyyMMdd_HHmmss"
         Copy-Item -Path $script:ClashScriptPath -Destination (Join-Path $script:BackupDir "Script.js.$ts.bak") -Force
@@ -316,6 +700,13 @@ function Ensure-ClashScriptInitialized {
         throw "缺少脚本模板：$($script:ScriptTemplatePath)"
     }
     $tpl = [System.IO.File]::ReadAllText($script:ScriptTemplatePath, [System.Text.Encoding]::UTF8)
+    # 若从旧版升级，保留已有的 EXTRA_PROXIES 独享节点定义
+    if ($existing) {
+        $mExtra = [regex]::Match($existing, $extraProxiesRegex)
+        if ($mExtra.Success) {
+            $tpl = [regex]::Replace($tpl, $extraProxiesRegex, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $mExtra.Value }, 1)
+        }
+    }
     [System.IO.File]::WriteAllText($script:ClashScriptPath, $tpl, $utf8NoBom)
 }
 
@@ -344,11 +735,83 @@ function Sync-ClashScriptFromProfiles {
     [void]$lines.Add("// <<< END CHROME_PROFILES_AUTO")
     $replacementBlock = ($lines -join "`r`n")
 
+    $validProvRows = New-Object System.Collections.ArrayList
+    $allHelperGroups = New-Object System.Collections.ArrayList
+    foreach ($ep in @($script:ExtraProviders)) {
+        if ($null -eq $ep -or $ep.enabled -eq $false) { continue }
+        $resolvedPath = ""
+        if ($ep.type -eq "file") {
+            $fp = Join-Path (Join-Path $script:ClashVergeDir "profiles") $ep.file
+            if (-not (Test-Path $fp)) { continue }
+            $chainInfo = Build-ResolvedChainProvider -Provider $ep
+            $resolvedPath = $chainInfo.ResolvedPath
+            foreach ($hg in @($chainInfo.HelperGroups)) {
+                [void]$allHelperGroups.Add($hg)
+            }
+        } elseif ($ep.type -eq "http") {
+            if ([string]::IsNullOrWhiteSpace($ep.url)) { continue }
+        }
+        [void]$validProvRows.Add(@{ Provider = $ep; ResolvedPath = $resolvedPath })
+    }
+
+    $pLines = New-Object System.Collections.ArrayList
+    [void]$pLines.Add("// >>> BEGIN EXTRA_PROVIDERS_AUTO")
+    [void]$pLines.Add("const EXTRA_PROVIDERS = [")
+    for ($j = 0; $j -lt $validProvRows.Count; $j++) {
+        $ep = $validProvRows[$j].Provider
+        $rp = $validProvRows[$j].ResolvedPath
+        $comma = if ($j -lt ($validProvRows.Count - 1)) { "," } else { "" }
+        $row = ('  {{ id: "{0}", type: "{1}", sourceUid: "{2}", sourceName: "{3}", file: "{4}", resolvedPath: "{5}", url: "{6}", prefix: "{7}", interval: {8}, enabled: true }}{9}' -f `
+            (Escape-JsString $ep.id),
+            (Escape-JsString $ep.type),
+            (Escape-JsString $ep.sourceUid),
+            (Escape-JsString $ep.sourceName),
+            (Escape-JsString $ep.file),
+            (Escape-JsString $rp),
+            (Escape-JsString $ep.url),
+            (Escape-JsString $ep.prefix),
+            [int]$ep.interval,
+            $comma)
+        [void]$pLines.Add($row)
+    }
+    [void]$pLines.Add("];")
+    [void]$pLines.Add("// <<< END EXTRA_PROVIDERS_AUTO")
+    $provReplacementBlock = ($pLines -join "`r`n")
+
+    $hLines = New-Object System.Collections.ArrayList
+    [void]$hLines.Add("// >>> BEGIN EXTRA_HELPER_GROUPS_AUTO")
+    [void]$hLines.Add("const EXTRA_HELPER_GROUPS = [")
+    for ($h = 0; $h -lt $allHelperGroups.Count; $h++) {
+        $hg = $allHelperGroups[$h]
+        $comma = if ($h -lt ($allHelperGroups.Count - 1)) { "," } else { "" }
+        $row = ('  {{ name: "{0}", providerId: "{1}", type: "{2}", filter: "{3}", url: "{4}", interval: {5}, tolerance: {6} }}{7}' -f `
+            (Escape-JsString $hg.name),
+            (Escape-JsString $hg.providerId),
+            (Escape-JsString $hg.type),
+            (Escape-JsString $hg.filter),
+            (Escape-JsString $hg.url),
+            [int]$hg.interval,
+            [int]$hg.tolerance,
+            $comma)
+        [void]$hLines.Add($row)
+    }
+    [void]$hLines.Add("];")
+    [void]$hLines.Add("// <<< END EXTRA_HELPER_GROUPS_AUTO")
+    $helperReplacementBlock = ($hLines -join "`r`n")
+
     $markerRegex = '(?s)// >>> BEGIN CHROME_PROFILES_AUTO.*?// <<< END CHROME_PROFILES_AUTO'
+    $provMarkerRegex = '(?s)// >>> BEGIN EXTRA_PROVIDERS_AUTO.*?// <<< END EXTRA_PROVIDERS_AUTO'
+    $helperMarkerRegex = '(?s)// >>> BEGIN EXTRA_HELPER_GROUPS_AUTO.*?// <<< END EXTRA_HELPER_GROUPS_AUTO'
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     $raw = [System.IO.File]::ReadAllText($script:ClashScriptPath, [System.Text.Encoding]::UTF8)
     $updated = [regex]::Replace($raw, $markerRegex, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $replacementBlock }, 1)
+    if ([regex]::IsMatch($updated, $provMarkerRegex)) {
+        $updated = [regex]::Replace($updated, $provMarkerRegex, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $provReplacementBlock }, 1)
+    }
+    if ([regex]::IsMatch($updated, $helperMarkerRegex)) {
+        $updated = [regex]::Replace($updated, $helperMarkerRegex, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $helperReplacementBlock }, 1)
+    }
     [System.IO.File]::WriteAllText($script:ClashScriptPath, $updated, $utf8NoBom)
 
     if ($ReloadClash) {
@@ -686,20 +1149,40 @@ function Test-LocalPortListening {
 
 function Read-ValidProxiesFromMergedYaml {
     $set = @{}
-    if (-not (Test-Path $script:ClashMergedYamlPath)) { return $set }
-    try {
-        $lines = Get-Content -Path $script:ClashMergedYamlPath -Encoding UTF8 -ErrorAction SilentlyContinue
-        $inProxies = $false
-        foreach ($line in $lines) {
-            if ($line -match '^proxies:') { $inProxies = $true; continue }
-            if ($inProxies -and $line -match '^[a-zA-Z0-9_-]+:') { break }
-            if ($inProxies -and $line -match '^\s*-\s*\{?\s*name:\s*[''"]?([^''",}]+)') {
-                $n = $Matches[1].Trim()
-                $set[$n] = $true
-            }
+    $uncachedHttpPrefixes = New-Object System.Collections.ArrayList
+
+    $mainNames = Read-ProxyNamesFromYamlFile -YamlPath $script:ClashMergedYamlPath
+    foreach ($n in $mainNames) {
+        $set[$n] = $true
+    }
+
+    foreach ($ep in @($script:ExtraProviders)) {
+        if ($null -eq $ep -or $ep.enabled -eq $false) { continue }
+        $prefix = if ($ep.prefix) { [string]$ep.prefix } else { "[$($ep.id)] " }
+        $yamlPath = ""
+        if ($ep.type -eq "file" -and $ep.file) {
+            $yamlPath = Join-Path (Join-Path $script:ClashVergeDir "profiles") $ep.file
+        } elseif ($ep.type -eq "http") {
+            $yamlPath = Join-Path (Join-Path $script:ClashVergeDir "proxy_providers") ($ep.id + ".yaml")
         }
-    } catch {}
-    return $set
+
+        if ($yamlPath -and (Test-Path $yamlPath)) {
+            $pNames = Read-ProxyNamesFromYamlFile -YamlPath $yamlPath
+            foreach ($pn in $pNames) {
+                $set[($prefix + $pn)] = $true
+            }
+            if ($ep.type -eq "http" -and $pNames.Count -eq 0) {
+                [void]$uncachedHttpPrefixes.Add($prefix)
+            }
+        } elseif ($ep.type -eq "http") {
+            [void]$uncachedHttpPrefixes.Add($prefix)
+        }
+    }
+
+    return @{
+        ExactSet             = $set
+        UncachedHttpPrefixes = @($uncachedHttpPrefixes)
+    }
 }
 
 function Read-ClashSelectedState {
@@ -1251,14 +1734,431 @@ function Show-ManageProfilesDialog {
 }
 
 # ----------------------------------------------------------------------------
+# 弹窗 3：多机场跨订阅聚合管理
+# ----------------------------------------------------------------------------
+function Show-EditPrefixPrompt {
+    param([string]$CurrentPrefix, [System.Windows.Window]$OwnerWindow)
+    [xml]$pxXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="修改机场节点前缀"
+        Width="380" Height="175"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#F8FAFC"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="请输入该机场节点名称前缀（例如：【Airport-B】 ）：" FontSize="12.5" Foreground="#1E293B" Margin="0,0,0,8"/>
+        <TextBox x:Name="BoxPrefix" Grid.Row="1" Height="32" Padding="8,5" FontSize="13" VerticalContentAlignment="Center" BorderBrush="#CBD5E1" BorderThickness="1" Margin="0,0,0,14"/>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="BtnPxCancel" Content="取消" Width="74" Height="30" IsCancel="True" Background="#FFFFFF" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1" Margin="0,0,8,0" Cursor="Hand"/>
+            <Button x:Name="BtnPxOk" Content="确定" Width="78" Height="30" IsDefault="True" Background="#2563EB" Foreground="White" FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"/>
+        </StackPanel>
+    </Grid>
+</Window>
+"@
+    $xr = New-Object System.Xml.XmlNodeReader $pxXaml
+    $pxDlg = [Windows.Markup.XamlReader]::Load($xr)
+    $pxDlg.Owner = $OwnerWindow
+    $boxPx = $pxDlg.FindName("BoxPrefix")
+    $btnOk = $pxDlg.FindName("BtnPxOk")
+    $boxPx.Text = $CurrentPrefix
+    $script:PrefixPromptResult = $null
+    $btnOk.Add_Click({
+        $v = $boxPx.Text
+        if (-not [string]::IsNullOrWhiteSpace($v)) {
+            $script:PrefixPromptResult = $v
+            $pxDlg.DialogResult = $true
+            $pxDlg.Close()
+        }
+    })
+    $boxPx.Focus() | Out-Null
+    $boxPx.SelectAll()
+    [void]$pxDlg.ShowDialog()
+    return $script:PrefixPromptResult
+}
+
+function Show-ManageProvidersDialog {
+    param([System.Windows.Window]$OwnerWindow)
+
+    [xml]$provXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="多机场跨订阅聚合管理"
+        Width="720" Height="640"
+        MinWidth="660" MinHeight="580"
+        WindowStartupLocation="CenterOwner"
+        Background="#F4F6F9"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+            <Button x:Name="BtnRescanSubs" DockPanel.Dock="Right" Content="刷新订阅列表" Padding="10,4" FontSize="12" Background="#FFFFFF" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1" Cursor="Hand"/>
+            <StackPanel>
+                <TextBlock Text="1. 复用 Clash Verge 已导入的其他机场订阅（免填订阅链接，支持链式 dialer-proxy）" FontSize="14" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock Text="勾选后将作为副机场聚合到所有「🌐 Chrome-*」策略组，自动加前缀防重名；主机场节点默认已在列表中" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,12">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="PanelClashSubs"/>
+            </ScrollViewer>
+        </Border>
+
+        <Border Grid.Row="2" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="2. 手动添加外部机场订阅链接（Mihomo 后台每 24 小时自动更新）" FontSize="13.5" FontWeight="Bold" Foreground="#1E3A8A"/>
+                <TextBlock Grid.Row="1" Text="适用于未导入 Clash Verge 列表的外部 Clash/通用订阅链接，节点名将自动添加【机场名】前缀" FontSize="11.5" Foreground="#1D4ED8" Margin="0,2,0,8"/>
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="135"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="BoxHttpName" Grid.Column="0" Height="30" Padding="7,4" FontSize="12.5" VerticalContentAlignment="Center" BorderBrush="#93C5FD" BorderThickness="1" Margin="0,0,8,0" ToolTip="机场简称，例如：Airport-B"/>
+                    <TextBox x:Name="BoxHttpUrl" Grid.Column="1" Height="30" Padding="7,4" FontSize="12.5" VerticalContentAlignment="Center" BorderBrush="#93C5FD" BorderThickness="1" Margin="0,0,8,0" ToolTip="完整订阅 URL，例如：https://..."/>
+                    <Button x:Name="BtnAddHttp" Grid.Column="2" Content="添加链接" Padding="14,6" FontSize="12" FontWeight="SemiBold" Background="#2563EB" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="3" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="3. 当前已参与跨机场聚合的副机场（改完后点右下角「应用并重载 Clash Verge」）" FontSize="13" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,6"/>
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="PanelActiveProvs"/>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <DockPanel Grid.Row="4">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="BtnCloseProv" Content="关闭" Width="78" Height="32" IsCancel="True" Background="#FFFFFF" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1" Margin="0,0,8,0" Cursor="Hand"/>
+                <Button x:Name="BtnApplyProvs" Content="应用并重载 Clash Verge" Padding="16,6" Height="32" FontWeight="SemiBold" Background="#16A34A" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+            </StackPanel>
+            <TextBlock x:Name="TxtProvStatus" Text="提示：重载后在 Clash Verge 代理页面即可为不同 Chrome 配置挑选不同机场的节点。" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+        </DockPanel>
+    </Grid>
+</Window>
+"@
+
+    $xr = New-Object System.Xml.XmlNodeReader $provXaml
+    $provDlg = [Windows.Markup.XamlReader]::Load($xr)
+    $provDlg.Owner = $OwnerWindow
+
+    $btnRescanSubs = $provDlg.FindName("BtnRescanSubs")
+    $panelClashSubs = $provDlg.FindName("PanelClashSubs")
+    $boxHttpName = $provDlg.FindName("BoxHttpName")
+    $boxHttpUrl = $provDlg.FindName("BoxHttpUrl")
+    $btnAddHttp = $provDlg.FindName("BtnAddHttp")
+    $panelActiveProvs = $provDlg.FindName("PanelActiveProvs")
+    $btnApplyProvs = $provDlg.FindName("BtnApplyProvs")
+    $txtProvStatus = $provDlg.FindName("TxtProvStatus")
+
+    $script:ProvDirty = $false
+    $script:ProvApplied = $false
+    $script:ProvUi = @{
+        Dialog           = $provDlg
+        PanelClashSubs   = $panelClashSubs
+        BoxHttpName      = $boxHttpName
+        BoxHttpUrl       = $boxHttpUrl
+        PanelActiveProvs = $panelActiveProvs
+        TxtProvStatus    = $txtProvStatus
+    }
+
+    $script:RefreshProvFn = {
+        $bc = New-Object System.Windows.Media.BrushConverter
+        $subs = Scan-ClashVergeSubscriptions
+
+        $script:ProvUi.PanelClashSubs.Children.Clear()
+        $otherSubs = @($subs | Where-Object { -not $_.isActive -and $_.exists })
+        if ($otherSubs.Count -eq 0) {
+            $t = New-Object System.Windows.Controls.TextBlock
+            $t.Text = "未在 Clash Verge 中发现除主订阅以外的其他可用订阅文件。"
+            $t.FontSize = 12
+            $t.Foreground = $bc.ConvertFromString("#64748B")
+            $t.Margin = New-Object System.Windows.Thickness(4, 10, 4, 10)
+            $script:ProvUi.PanelClashSubs.Children.Add($t) | Out-Null
+        } else {
+            foreach ($s in $otherSubs) {
+                $already = ($null -ne ($script:ExtraProviders | Where-Object { $_.type -eq "file" -and $_.sourceUid -eq $s.uid } | Select-Object -First 1))
+
+                $row = New-Object System.Windows.Controls.Border
+                $row.BorderBrush = $bc.ConvertFromString("#E2E8F0")
+                $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
+                $row.Padding = New-Object System.Windows.Thickness(4, 6, 4, 6)
+
+                $dp = New-Object System.Windows.Controls.DockPanel
+                if ($already) {
+                    $bd = New-Object System.Windows.Controls.Border
+                    $bd.Background = $bc.ConvertFromString("#CCFBF1")
+                    $bd.CornerRadius = New-Object System.Windows.CornerRadius(4)
+                    $bd.Padding = New-Object System.Windows.Thickness(8, 3, 8, 3)
+                    $bd.VerticalAlignment = "Center"
+                    $bt = New-Object System.Windows.Controls.TextBlock
+                    $bt.Text = "已加入聚合"
+                    $bt.FontSize = 11.5
+                    $bt.Foreground = $bc.ConvertFromString("#0F766E")
+                    $bd.Child = $bt
+                    [System.Windows.Controls.DockPanel]::SetDock($bd, "Right")
+                    $dp.Children.Add($bd) | Out-Null
+                } else {
+                    $btnJoin = New-Object System.Windows.Controls.Button
+                    $btnJoin.Content = "加入聚合"
+                    $btnJoin.Padding = New-Object System.Windows.Thickness(12, 4, 12, 4)
+                    $btnJoin.FontSize = 12
+                    $btnJoin.FontWeight = "SemiBold"
+                    $btnJoin.Background = $bc.ConvertFromString("#2563EB")
+                    $btnJoin.Foreground = [System.Windows.Media.Brushes]::White
+                    $btnJoin.BorderThickness = New-Object System.Windows.Thickness(0)
+                    $btnJoin.Cursor = "Hand"
+                    [System.Windows.Controls.DockPanel]::SetDock($btnJoin, "Right")
+                    $btnJoin.Tag = @{ uid = $s.uid; name = $s.name; file = $s.file }
+                    $btnJoin.Add_Click({
+                        param($sender, $e)
+                        $info = $sender.Tag
+                        $cleanName = ($info.name -replace '\.ya?ml$', '').Trim()
+                        if ([string]::IsNullOrWhiteSpace($cleanName)) { $cleanName = $info.uid }
+                        $provId = "sub_" + ($info.uid.ToLower() -replace '[^a-z0-9]+', '')
+                        if (-not ($script:ExtraProviders -is [System.Collections.ArrayList])) {
+                            $tmp = New-Object System.Collections.ArrayList
+                            foreach ($x in @($script:ExtraProviders)) { [void]$tmp.Add($x) }
+                            $script:ExtraProviders = $tmp
+                        }
+                        $prefix = "【$cleanName】 "
+                        $dupPrefix = $script:ExtraProviders | Where-Object { $_.prefix -eq $prefix } | Select-Object -First 1
+                        if ($dupPrefix) {
+                            $shortUid = $info.uid.Substring(0, [Math]::Min(4, $info.uid.Length))
+                            $prefix = "【$cleanName-$shortUid】 "
+                        }
+                        [void]$script:ExtraProviders.Add([ordered]@{
+                            id         = $provId
+                            type       = "file"
+                            sourceUid  = $info.uid
+                            sourceName = $info.name
+                            file       = $info.file
+                            url        = ""
+                            prefix     = $prefix
+                            interval   = 86400
+                            enabled    = $true
+                        })
+                        Save-ExtraProviders -ProvidersList $script:ExtraProviders
+                        $script:ProvDirty = $true
+                        $script:ProvUi.TxtProvStatus.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#D97706")
+                        $script:ProvUi.TxtProvStatus.Text = "有未重载的变更：请点击右下角「应用并重载 Clash Verge」生效。"
+                        & $script:RefreshProvFn
+                    })
+                    $dp.Children.Add($btnJoin) | Out-Null
+                }
+
+                $shortId = $s.uid.Substring(0, [Math]::Min(6, $s.uid.Length))
+                $txt = New-Object System.Windows.Controls.TextBlock
+                $txt.Text = "$($s.name)  ·  约 $($s.proxyCount) 节点  ($($s.type) / $shortId)"
+                $txt.FontSize = 12.5
+                $txt.Foreground = $bc.ConvertFromString("#0F172A")
+                $txt.VerticalAlignment = "Center"
+                $dp.Children.Add($txt) | Out-Null
+
+                $row.Child = $dp
+                $script:ProvUi.PanelClashSubs.Children.Add($row) | Out-Null
+            }
+        }
+
+        $script:ProvUi.PanelActiveProvs.Children.Clear()
+        if ($script:ExtraProviders.Count -eq 0) {
+            $t2 = New-Object System.Windows.Controls.TextBlock
+            $t2.Text = "当前未聚合任何副机场（仅使用 Clash Verge 当前激活的主订阅节点）。"
+            $t2.FontSize = 12
+            $t2.Foreground = $bc.ConvertFromString("#64748B")
+            $t2.Margin = New-Object System.Windows.Thickness(4, 8, 4, 8)
+            $script:ProvUi.PanelActiveProvs.Children.Add($t2) | Out-Null
+        } else {
+            foreach ($ep in $script:ExtraProviders) {
+                $row = New-Object System.Windows.Controls.Border
+                $row.BorderBrush = $bc.ConvertFromString("#F1F5F9")
+                $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
+                $row.Padding = New-Object System.Windows.Thickness(4, 6, 4, 6)
+
+                $dp = New-Object System.Windows.Controls.DockPanel
+
+                $btnBox = New-Object System.Windows.Controls.StackPanel
+                $btnBox.Orientation = "Horizontal"
+                [System.Windows.Controls.DockPanel]::SetDock($btnBox, "Right")
+
+                $btnPx = New-Object System.Windows.Controls.Button
+                $btnPx.Content = "改前缀"
+                $btnPx.Padding = New-Object System.Windows.Thickness(9, 3, 9, 3)
+                $btnPx.FontSize = 11.5
+                $btnPx.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+                $btnPx.Background = [System.Windows.Media.Brushes]::White
+                $btnPx.Foreground = $bc.ConvertFromString("#334155")
+                $btnPx.BorderBrush = $bc.ConvertFromString("#CBD5E1")
+                $btnPx.BorderThickness = New-Object System.Windows.Thickness(1)
+                $btnPx.Cursor = "Hand"
+                $btnPx.Tag = $ep.id
+                $btnPx.Add_Click({
+                    param($sender, $e)
+                    $target = $script:ExtraProviders | Where-Object { $_.id -eq $sender.Tag } | Select-Object -First 1
+                    if (-not $target) { return }
+                    $newPx = Show-EditPrefixPrompt -CurrentPrefix $target.prefix -OwnerWindow $script:ProvUi.Dialog
+                    if (-not [string]::IsNullOrWhiteSpace($newPx)) {
+                        $target.prefix = $newPx
+                        Save-ExtraProviders -ProvidersList $script:ExtraProviders
+                        $script:ProvDirty = $true
+                        $script:ProvUi.TxtProvStatus.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#D97706")
+                        $script:ProvUi.TxtProvStatus.Text = "前缀已更新：请点击右下角「应用并重载 Clash Verge」生效。"
+                        & $script:RefreshProvFn
+                    }
+                })
+                $btnBox.Children.Add($btnPx) | Out-Null
+
+                $btnDel = New-Object System.Windows.Controls.Button
+                $btnDel.Content = "移除"
+                $btnDel.Padding = New-Object System.Windows.Thickness(9, 3, 9, 3)
+                $btnDel.FontSize = 11.5
+                $btnDel.Background = [System.Windows.Media.Brushes]::White
+                $btnDel.Foreground = $bc.ConvertFromString("#DC2626")
+                $btnDel.BorderBrush = $bc.ConvertFromString("#FCA5A5")
+                $btnDel.BorderThickness = New-Object System.Windows.Thickness(1)
+                $btnDel.Cursor = "Hand"
+                $btnDel.Tag = $ep.id
+                $btnDel.Add_Click({
+                    param($sender, $e)
+                    $target = $script:ExtraProviders | Where-Object { $_.id -eq $sender.Tag } | Select-Object -First 1
+                    if (-not $target) { return }
+                    if (-not ($script:ExtraProviders -is [System.Collections.ArrayList])) {
+                        $tmp = New-Object System.Collections.ArrayList
+                        foreach ($x in @($script:ExtraProviders)) { [void]$tmp.Add($x) }
+                        $script:ExtraProviders = $tmp
+                    }
+                    [void]$script:ExtraProviders.Remove($target)
+                    Save-ExtraProviders -ProvidersList $script:ExtraProviders
+                    $script:ProvDirty = $true
+                    $script:ProvUi.TxtProvStatus.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#D97706")
+                    $script:ProvUi.TxtProvStatus.Text = "已移除副机场：请点击右下角「应用并重载 Clash Verge」生效。"
+                    & $script:RefreshProvFn
+                })
+                $btnBox.Children.Add($btnDel) | Out-Null
+
+                $dp.Children.Add($btnBox) | Out-Null
+
+                $kindStr = if ($ep.type -eq "http") { "外部链接" } else { "本地订阅" }
+                $srcStr = if ($ep.type -eq "http") { $ep.sourceName } else { "$($ep.sourceName) ($($ep.file))" }
+                $mTxt = New-Object System.Windows.Controls.TextBlock
+                $mTxt.Text = "[$kindStr] 前缀：$($ep.prefix)  ·  来源：$srcStr"
+                $mTxt.FontSize = 12
+                $mTxt.Foreground = $bc.ConvertFromString("#334155")
+                $mTxt.VerticalAlignment = "Center"
+                $mTxt.TextTrimming = "CharacterEllipsis"
+                $dp.Children.Add($mTxt) | Out-Null
+
+                $row.Child = $dp
+                $script:ProvUi.PanelActiveProvs.Children.Add($row) | Out-Null
+            }
+        }
+    }
+
+    $btnRescanSubs.Add_Click({ & $script:RefreshProvFn })
+
+    $btnAddHttp.Add_Click({
+        $name = $script:ProvUi.BoxHttpName.Text.Trim()
+        $url = $script:ProvUi.BoxHttpUrl.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($name) -or (-not ($url -match '^https?://'))) {
+            [System.Windows.MessageBox]::Show("请填写有效的机场简称（如：Airport-B）以及 http:// 或 https:// 开头的订阅链接。", "提示", "OK", "Information") | Out-Null
+            return
+        }
+        $provId = "http_" + (Get-Date -Format "HHmmss") + "_" + (Get-Random -Minimum 10 -Maximum 99)
+        if (-not ($script:ExtraProviders -is [System.Collections.ArrayList])) {
+            $tmp = New-Object System.Collections.ArrayList
+            foreach ($x in @($script:ExtraProviders)) { [void]$tmp.Add($x) }
+            $script:ExtraProviders = $tmp
+        }
+        [void]$script:ExtraProviders.Add([ordered]@{
+            id         = $provId
+            type       = "http"
+            sourceUid  = ""
+            sourceName = $name
+            file       = ""
+            url        = $url
+            prefix     = "【$name】 "
+            interval   = 86400
+            enabled    = $true
+        })
+        Save-ExtraProviders -ProvidersList $script:ExtraProviders
+        $script:ProvUi.BoxHttpName.Text = ""
+        $script:ProvUi.BoxHttpUrl.Text = ""
+        $script:ProvDirty = $true
+        $script:ProvUi.TxtProvStatus.Foreground = (New-Object System.Windows.Media.BrushConverter).ConvertFromString("#D97706")
+        $script:ProvUi.TxtProvStatus.Text = "已添加外部订阅：请点击右下角「应用并重载 Clash Verge」生效。"
+        & $script:RefreshProvFn
+    })
+
+    $btnApplyProvs.Add_Click({
+        try {
+            Sync-ClashScriptFromProfiles -ReloadClash $true
+            $script:ProvDirty = $false
+            $script:ProvApplied = $true
+            [System.Windows.MessageBox]::Show(
+                "多机场聚合已同步并重载 Clash Verge 完成！`n`n现在打开 Clash Verge → 代理 页面，在任意「🌐 Chrome-*」策略组中就能看到带【机场名】前缀的跨机场节点（含链式代理），可直接为不同配置挑选不同机场的节点。",
+                "跨机场聚合已生效",
+                "OK",
+                "Information"
+            ) | Out-Null
+            $script:ProvUi.Dialog.Close()
+        } catch {
+            [System.Windows.MessageBox]::Show("同步失败：$($_.Exception.Message)", "错误", "OK", "Error") | Out-Null
+        }
+    })
+
+    $provDlg.Add_Closing({
+        if ($script:ProvDirty) {
+            $ans = [System.Windows.MessageBox]::Show("你修改了多机场聚合列表但尚未重载 Clash Verge，是否立即同步并重载生效？", "应用更改", "YesNo", "Question")
+            if ($ans -eq "Yes") {
+                try {
+                    Sync-ClashScriptFromProfiles -ReloadClash $true
+                    $script:ProvDirty = $false
+                    $script:ProvApplied = $true
+                } catch {}
+            }
+        }
+    })
+
+    & $script:RefreshProvFn
+    [void]$provDlg.ShowDialog()
+    return $script:ProvApplied
+}
+
+# ----------------------------------------------------------------------------
 # WPF 主界面布局
 # ----------------------------------------------------------------------------
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Chrome Clash Isolator · 单开独立节点启动器"
-        Width="880" Height="720"
-        MinWidth="820" MinHeight="640"
+        Width="930" Height="720"
+        MinWidth="870" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6F9"
         FontFamily="Microsoft YaHei UI, Segoe UI">
@@ -1349,13 +2249,14 @@ function Show-ManageProfilesDialog {
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="BtnManageProviders" Content="多机场聚合" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0"/>
                 <Button x:Name="BtnManageProfiles" Content="扫描/纳管配置" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0"/>
                 <Button x:Name="BtnOpenClash" Content="打开 Clash Verge 选节点" Style="{StaticResource SecondaryBtn}" Margin="0,0,8,0"/>
                 <Button x:Name="BtnRefresh" Content="刷新状态" Style="{StaticResource SecondaryBtn}"/>
             </StackPanel>
-            <StackPanel>
+            <StackPanel Margin="0,0,12,0">
                 <TextBlock Text="Chrome Clash Isolator" FontSize="20" FontWeight="Bold" Foreground="#0F172A"/>
-                <TextBlock x:Name="TxtSubInfo" Text="正在检测 Clash Verge 状态..." FontSize="12" Foreground="#475569" Margin="0,3,0,0"/>
+                <TextBlock x:Name="TxtSubInfo" Text="正在检测 Clash Verge 状态..." FontSize="12" Foreground="#475569" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
         </DockPanel>
 
@@ -1400,6 +2301,7 @@ $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 
 $txtSubInfo = $window.FindName("TxtSubInfo")
+$btnManageProviders = $window.FindName("BtnManageProviders")
 $btnManageProfiles = $window.FindName("BtnManageProfiles")
 $btnOpenClash = $window.FindName("BtnOpenClash")
 $btnRefresh = $window.FindName("BtnRefresh")
@@ -1633,10 +2535,14 @@ function Refresh-UIState {
     $bc = New-Object System.Windows.Media.BrushConverter
     $chromeInfo = Get-RunningChromeInfo
     $clashState = Read-ClashSelectedState
-    $validProxies = Read-ValidProxiesFromMergedYaml
+    $validInfo = Read-ValidProxiesFromMergedYaml
+    $validProxies = $validInfo.ExactSet
+    $uncachedHttpPrefixes = $validInfo.UncachedHttpPrefixes
 
-    $clashStatusStr = if ($clashState.ClashRunning) { "Mihomo 内核在线" } else { "Clash Verge 未运行！" }
-    $txtSubInfo.Text = "Clash Verge：$clashStatusStr  |  当前订阅：$($clashState.CurrentSubName)  |  已纳管 $($script:ManagedProfiles.Count) 个配置"
+    $clashStatusStr = if ($clashState.ClashRunning) { "Mihomo 在线" } else { "Clash 未运行！" }
+    $aggCount = @($script:ExtraProviders | Where-Object { $_.enabled -ne $false }).Count
+    $aggSuffix = if ($aggCount -gt 0) { " · 副机场: $aggCount" } else { "" }
+    $txtSubInfo.Text = "$clashStatusStr · 主订阅: $($clashState.CurrentSubName)$aggSuffix · 配置: $($script:ManagedProfiles.Count)"
 
     if ($chromeInfo.Running) {
         $bannerStatus.Background = $bc.ConvertFromString("#FEF2F2")
@@ -1648,6 +2554,7 @@ function Refresh-UIState {
         $btnCloseChrome.Visibility = "Visible"
         $btnLaunchGuest.IsEnabled = $false
         $btnManageProfiles.IsEnabled = $false
+        $btnManageProviders.IsEnabled = $false
     } else {
         $bannerStatus.Background = $bc.ConvertFromString("#DCFCE7")
         $bannerStatus.BorderBrush = $bc.ConvertFromString("#86EFAC")
@@ -1658,6 +2565,7 @@ function Refresh-UIState {
         $btnCloseChrome.Visibility = "Collapsed"
         $btnLaunchGuest.IsEnabled = $true
         $btnManageProfiles.IsEnabled = $true
+        $btnManageProviders.IsEnabled = $true
     }
 
     $nodeUsage = @{}
@@ -1667,7 +2575,13 @@ function Refresh-UIState {
         if ([string]::IsNullOrWhiteSpace($sel)) {
             $sel = "REJECT"
         } elseif ($sel -ne "REJECT" -and $validProxies.Count -gt 0 -and (-not $validProxies.ContainsKey($sel))) {
-            $sel = "REJECT"
+            $matchedUncachedHttp = $false
+            foreach ($hp in $uncachedHttpPrefixes) {
+                if ($sel.StartsWith($hp)) { $matchedUncachedHttp = $true; break }
+            }
+            if (-not $matchedUncachedHttp) {
+                $sel = "REJECT"
+            }
         }
         $resolvedNodes[$prof.id] = $sel
         if ($sel -ne "REJECT") {
@@ -1779,6 +2693,11 @@ function Refresh-UIState {
 }
 
 $btnRefresh.Add_Click({ Refresh-UIState })
+
+$btnManageProviders.Add_Click({
+    [void](Show-ManageProvidersDialog -OwnerWindow $window)
+    Refresh-UIState
+})
 
 $btnManageProfiles.Add_Click({
     $changed = Show-ManageProfilesDialog -OwnerWindow $window
