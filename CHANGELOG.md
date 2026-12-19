@@ -5,6 +5,11 @@ All notable changes to **Chrome Clash Isolator** will be documented in this file
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Multi-Airport Aggregation Dialog UX**: Display the currently active Clash Verge primary subscription pinned at the top of Section 1 with a highlighted badge (`当前主订阅（已默认包含）`) instead of hiding it, preventing confusion over why the active subscription is omitted from the secondary aggregation list, and added `TextTrimming="CharacterEllipsis"` on subscription rows.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added

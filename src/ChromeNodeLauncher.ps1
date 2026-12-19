@@ -1807,8 +1807,8 @@ function Show-ManageProvidersDialog {
         <DockPanel Grid.Row="0" Margin="0,0,0,8">
             <Button x:Name="BtnRescanSubs" DockPanel.Dock="Right" Content="刷新订阅列表" Padding="10,4" FontSize="12" Background="#FFFFFF" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1" Cursor="Hand"/>
             <StackPanel>
-                <TextBlock Text="1. 复用 Clash Verge 已导入的其他机场订阅（免填订阅链接，支持链式 dialer-proxy）" FontSize="14" FontWeight="Bold" Foreground="#0F172A"/>
-                <TextBlock Text="勾选后将作为副机场聚合到所有「🌐 Chrome-*」策略组，自动加前缀防重名；主机场节点默认已在列表中" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
+                <TextBlock Text="1. Clash Verge 已导入的机场订阅（免填订阅链接，支持链式 dialer-proxy）" FontSize="14" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock Text="当前主订阅节点默认已在所有「🌐 Chrome-*」策略组中；其余订阅点击「加入聚合」即作为副机场挂载并自动加前缀" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
             </StackPanel>
         </DockPanel>
 
@@ -1893,25 +1893,54 @@ function Show-ManageProvidersDialog {
         $subs = Scan-ClashVergeSubscriptions
 
         $script:ProvUi.PanelClashSubs.Children.Clear()
+        $activeSubs = @($subs | Where-Object { $_.isActive -and $_.exists })
         $otherSubs = @($subs | Where-Object { -not $_.isActive -and $_.exists })
-        if ($otherSubs.Count -eq 0) {
+        $orderedSubs = @($activeSubs) + @($otherSubs)
+        if ($orderedSubs.Count -eq 0) {
             $t = New-Object System.Windows.Controls.TextBlock
-            $t.Text = "未在 Clash Verge 中发现除主订阅以外的其他可用订阅文件。"
+            $t.Text = "未在 Clash Verge 中发现可用的本地订阅文件。"
             $t.FontSize = 12
             $t.Foreground = $bc.ConvertFromString("#64748B")
             $t.Margin = New-Object System.Windows.Thickness(4, 10, 4, 10)
             $script:ProvUi.PanelClashSubs.Children.Add($t) | Out-Null
         } else {
-            foreach ($s in $otherSubs) {
+            foreach ($s in $orderedSubs) {
+                $isMainSub = [bool]$s.isActive
                 $already = ($null -ne ($script:ExtraProviders | Where-Object { $_.type -eq "file" -and $_.sourceUid -eq $s.uid } | Select-Object -First 1))
 
                 $row = New-Object System.Windows.Controls.Border
-                $row.BorderBrush = $bc.ConvertFromString("#E2E8F0")
-                $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
-                $row.Padding = New-Object System.Windows.Thickness(4, 6, 4, 6)
+                if ($isMainSub) {
+                    $row.Background = $bc.ConvertFromString("#EFF6FF")
+                    $row.BorderBrush = $bc.ConvertFromString("#BFDBFE")
+                    $row.BorderThickness = New-Object System.Windows.Thickness(1)
+                    $row.CornerRadius = New-Object System.Windows.CornerRadius(5)
+                    $row.Padding = New-Object System.Windows.Thickness(8, 7, 8, 7)
+                    $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 4)
+                } else {
+                    $row.BorderBrush = $bc.ConvertFromString("#E2E8F0")
+                    $row.BorderThickness = New-Object System.Windows.Thickness(0, 0, 0, 1)
+                    $row.Padding = New-Object System.Windows.Thickness(4, 6, 4, 6)
+                }
 
                 $dp = New-Object System.Windows.Controls.DockPanel
-                if ($already) {
+                if ($isMainSub) {
+                    $bd = New-Object System.Windows.Controls.Border
+                    $bd.Background = $bc.ConvertFromString("#DBEAFE")
+                    $bd.BorderBrush = $bc.ConvertFromString("#93C5FD")
+                    $bd.BorderThickness = New-Object System.Windows.Thickness(1)
+                    $bd.CornerRadius = New-Object System.Windows.CornerRadius(4)
+                    $bd.Padding = New-Object System.Windows.Thickness(8, 3, 8, 3)
+                    $bd.VerticalAlignment = "Center"
+                    $bd.ToolTip = "当前 Clash Verge 激活的主订阅，其全部节点已默认包含在所有「🌐 Chrome-*」策略组中，无需重复加入聚合。"
+                    $bt = New-Object System.Windows.Controls.TextBlock
+                    $bt.Text = "当前主订阅（已默认包含）"
+                    $bt.FontSize = 11.5
+                    $bt.FontWeight = "SemiBold"
+                    $bt.Foreground = $bc.ConvertFromString("#1D4ED8")
+                    $bd.Child = $bt
+                    [System.Windows.Controls.DockPanel]::SetDock($bd, "Right")
+                    $dp.Children.Add($bd) | Out-Null
+                } elseif ($already) {
                     $bd = New-Object System.Windows.Controls.Border
                     $bd.Background = $bc.ConvertFromString("#CCFBF1")
                     $bd.CornerRadius = New-Object System.Windows.CornerRadius(4)
@@ -1977,8 +2006,15 @@ function Show-ManageProvidersDialog {
                 $txt = New-Object System.Windows.Controls.TextBlock
                 $txt.Text = "$($s.name)  ·  约 $($s.proxyCount) 节点  ($($s.type) / $shortId)"
                 $txt.FontSize = 12.5
-                $txt.Foreground = $bc.ConvertFromString("#0F172A")
+                if ($isMainSub) {
+                    $txt.FontWeight = "SemiBold"
+                    $txt.Foreground = $bc.ConvertFromString("#1E3A8A")
+                } else {
+                    $txt.Foreground = $bc.ConvertFromString("#0F172A")
+                }
                 $txt.VerticalAlignment = "Center"
+                $txt.TextTrimming = "CharacterEllipsis"
+                $txt.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
                 $dp.Children.Add($txt) | Out-Null
 
                 $row.Child = $dp
